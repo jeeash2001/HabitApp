@@ -39,5 +39,43 @@ pipeline {
                 }
             }
         }
+	 stage('Docker Build') {
+            steps {
+                script {
+                    env.IMAGE_TAG = sh(
+                        script: 'git rev-parse --short=12 HEAD',
+                        returnStdout: true
+                    ).trim()
+                }
+
+                sh '''
+                    docker build \
+                    -t jeevancloud/habitapp:${IMAGE_TAG} \
+                    -t jeevancloud/habitapp:latest .
+                '''
+            }
+        }
+
+        stage('Docker Hub Push') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub-credentials',
+                        usernameVariable: 'DOCKERHUB_USER',
+                        passwordVariable: 'DOCKERHUB_TOKEN'
+                    )
+                ]) {
+                    sh '''
+                        echo "$DOCKERHUB_TOKEN" | docker login \
+                        -u "$DOCKERHUB_USER" --password-stdin
+
+                        docker push jeevancloud/habitapp:${IMAGE_TAG}
+                        docker push jeevancloud/habitapp:latest
+
+                        docker logout
+                    '''
+                }
+            }
+        }
     }
 }
