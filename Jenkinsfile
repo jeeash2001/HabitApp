@@ -39,7 +39,8 @@ pipeline {
                 }
             }
         }
-	 stage('Docker Build') {
+
+        stage('Docker Build') {
             steps {
                 script {
                     env.IMAGE_TAG = sh(
@@ -77,5 +78,37 @@ pipeline {
                 }
             }
         }
+		
+		stage('Kubernetes Deployment') {
+			steps {
+				withCredentials([
+					string(
+						credentialsId: 'k8s-jenkins-token',
+						variable: 'K8S_TOKEN'
+					)
+				]) {
+					sh '''
+						kubectl \
+						  --server=https://192.168.49.2:8443 \
+						  --insecure-skip-tls-verify=true \
+						  --token="$K8S_TOKEN" \
+						  apply -f k8s/
+
+						kubectl \
+						  --server=https://192.168.49.2:8443 \
+						  --insecure-skip-tls-verify=true \
+						  --token="$K8S_TOKEN" \
+						  set image deployment/habitapp-deployment \
+						  habitapp=jeevancloud/habitapp:${IMAGE_TAG}
+
+						kubectl \
+						  --server=https://192.168.49.2:8443 \
+						  --insecure-skip-tls-verify=true \
+						  --token="$K8S_TOKEN" \
+						  rollout status deployment/habitapp-deployment
+					'''
+				}
+			}
+		}
     }
 }
