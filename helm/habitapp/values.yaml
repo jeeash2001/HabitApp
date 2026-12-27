@@ -1,0 +1,25 @@
+replicaCount: 2
+
+image:
+  repository: jeevancloud/habitapp
+  tag: latest
+  pullPolicy: Always
+
+service:
+  type: NodePort
+  port: 80
+  targetPort: 8080
+  nodePort: 30080
+
+resources:
+  requests:
+    cpu: "100m"
+    memory: "256Mi"
+  limits:
+    cpu: "500m"
+    memory: "512Mi"
+
+# Application configuration
+config:
+  springProfilesActive: "default"
+  appEnvironment: "dev"
