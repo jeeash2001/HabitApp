@@ -1,25 +1,57 @@
 pipeline {
     agent any
 
+    environment {
+        DOCKER_IMAGE = 'jeevancloud/habitapp'
+        GITOPS_PATH = 'helm/habitapp/values.yaml'
+    }
+
     stages {
+
         stage('Checkout') {
             steps {
-                echo 'Source code checked out from GitHub'
+                checkout scm
+
+                script {
+                    env.SKIP_BUILD = sh(
+                        script: '''
+                            CHANGED_FILES=$(git diff-tree \
+                                --no-commit-id --name-only -r HEAD)
+
+                            if [ -n "$CHANGED_FILES" ] && \
+                               ! echo "$CHANGED_FILES" | grep -qv '^helm/habitapp/'; then
+                                echo true
+                            else
+                                echo false
+                            fi
+                        ''',
+                        returnStdout: true
+                    ).trim()
+                }
+
+                echo "Skip application build: ${env.SKIP_BUILD}"
             }
         }
 
         stage('Maven Build and Test') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 sh 'mvn clean verify'
             }
             post {
                 always {
-                    junit 'target/surefire-reports/*.xml'
+                    junit allowEmptyResults: true,
+                          testResults: 'target/surefire-reports/*.xml'
                 }
             }
         }
 
         stage('SonarQube Analysis') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 withSonarQubeEnv('SonarQube-Server') {
                     sh '''
@@ -33,6 +65,9 @@ pipeline {
         }
 
         stage('Quality Gate') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 timeout(time: 5, unit: 'MINUTES') {
                     waitForQualityGate abortPipeline: true
@@ -41,6 +76,9 @@ pipeline {
         }
 
         stage('Docker Build') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 script {
                     env.IMAGE_TAG = sh(
@@ -51,13 +89,16 @@ pipeline {
 
                 sh '''
                     docker build \
-                    -t jeevancloud/habitapp:${IMAGE_TAG} \
-                    -t jeevancloud/habitapp:latest .
+                    -t ${DOCKER_IMAGE}:${IMAGE_TAG} \
+                    -t ${DOCKER_IMAGE}:latest .
                 '''
             }
         }
 
         stage('Docker Hub Push') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 withCredentials([
                     usernamePassword(
@@ -67,48 +108,53 @@ pipeline {
                     )
                 ]) {
                     sh '''
+                        set -e
+
                         echo "$DOCKERHUB_TOKEN" | docker login \
                         -u "$DOCKERHUB_USER" --password-stdin
 
-                        docker push jeevancloud/habitapp:${IMAGE_TAG}
-                        docker push jeevancloud/habitapp:latest
+                        docker push ${DOCKER_IMAGE}:${IMAGE_TAG}
+                        docker push ${DOCKER_IMAGE}:latest
 
                         docker logout
                     '''
                 }
             }
         }
-		
-		stage('Kubernetes Deployment') {
-			steps {
-				withCredentials([
-					string(
-						credentialsId: 'k8s-jenkins-token',
-						variable: 'K8S_TOKEN'
-					)
-				]) {
-					sh '''
-						kubectl \
-						  --server=https://192.168.49.2:8443 \
-						  --insecure-skip-tls-verify=true \
-						  --token="$K8S_TOKEN" \
-						  apply -f k8s/
 
-						kubectl \
-						  --server=https://192.168.49.2:8443 \
-						  --insecure-skip-tls-verify=true \
-						  --token="$K8S_TOKEN" \
-						  set image deployment/habitapp-deployment \
-						  habitapp=jeevancloud/habitapp:${IMAGE_TAG}
+        stage('Update Helm Image Tag') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'github-habitapp-ssh',
+                        keyFileVariable: 'SSH_KEY'
+                    )
+                ]) {
+                    sh '''
+                        set -eu
 
-						kubectl \
-						  --server=https://192.168.49.2:8443 \
-						  --insecure-skip-tls-verify=true \
-						  --token="$K8S_TOKEN" \
-						  rollout status deployment/habitapp-deployment
-					'''
-				}
-			}
-		}
+                        export GIT_SSH_COMMAND="ssh -i $SSH_KEY -o StrictHostKeyChecking=accept-new"
+
+                        git config user.name "Jenkins CI"
+                        git config user.email "jenkins@localhost"
+
+                        sed -i "s/^  tag: .*/  tag: ${IMAGE_TAG}/" \
+                        "$GITOPS_PATH"
+
+                        git add "$GITOPS_PATH"
+
+                        if git diff --cached --quiet; then
+                            echo "No Helm changes to commit."
+                        else
+                            git commit -m "Update HabitApp image to ${IMAGE_TAG}"
+                            git push origin HEAD:main
+                        fi
+                    '''
+                }
+            }
+        }
     }
 }
