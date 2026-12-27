@@ -2,7 +2,7 @@ replicaCount: 2
 
 image:
   repository: jeevancloud/habitapp
-  tag: latest
+  tag: 7ed640f5636d
   pullPolicy: Always
 
 service:
